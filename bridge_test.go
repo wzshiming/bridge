@@ -76,9 +76,9 @@ var ProxyServer = []string{
 	"socks4://s4@127.0.0.1:0",
 	"socks5://s5:p@127.0.0.1:0",
 	"ssh://s:p@127.0.0.1:0",
-	"http+snappy://127.0.0.1:45670",
-	"socks4+snappy://127.0.0.1:45671",
-	"socks5+snappy://127.0.0.1:45672",
+	"http+snappy://127.0.0.1:0",
+	"socks4+snappy://127.0.0.1:0",
+	"socks5+snappy://127.0.0.1:0",
 }
 
 func init() {

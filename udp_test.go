@@ -8,8 +8,20 @@ import (
 	"time"
 )
 
-// TestPortForwardToUDP forwards a TCP port to a UDP target through a socks5 proxy: what a connection writes leaves as datagrams.
+// TestPortForwardToUDP forwards a TCP port to a UDP target through socks5 proxies: what a connection writes leaves as datagrams.
 func TestPortForwardToUDP(t *testing.T) {
+	for name, hops := range map[string][]string{
+		"one proxy":     {ProxyServer[0]},
+		"two proxies":   {ProxyServer[0], ProxyServer[6]},
+		"three proxies": {ProxyServer[6], ProxyServer[0], ProxyServer[6]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			portForwardToUDP(t, hops)
+		})
+	}
+}
+
+func portForwardToUDP(t *testing.T, hops []string) {
 	echo, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -31,7 +43,7 @@ func TestPortForwardToUDP(t *testing.T) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
-		err := bridge(ctx, []string{proxy}, []string{"udp://" + echo.LocalAddr().String(), ProxyServer[0]})
+		err := bridge(ctx, []string{proxy}, append([]string{"udp://" + echo.LocalAddr().String()}, hops...))
 		if err != nil {
 			t.Log(err)
 		}
