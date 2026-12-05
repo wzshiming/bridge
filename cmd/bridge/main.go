@@ -33,20 +33,20 @@ var (
 	pprofAddress      string
 )
 
-const defaults = `Bridge is a TCP proxy tool Support http(s)-connect socks4/4a/5/5h ssh proxycommand
+const defaults = `Bridge is a TCP and UDP proxy tool Support http(s)-connect socks4/4a/5/5h ssh shadowsocks proxycommand
 More information, please go to https://github.com/wzshiming/bridge
 
-Usage: bridge [-f path/to/config] [-t] [-d] \
+Usage: bridge [-c path/to/config] [-t] [-d] \
 	[-b=[[(tcp://|unix://)]bind_address]:bind_port \
-	[-b=ssh://bridge_bind_address:bridge_bind_port [-b=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|cmd:)bridge_bind_address:bridge_bind_port ...]]] \ // 
-	-p=([(tcp://|unix://)]proxy_address:proxy_port|-) \
-	[-p=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|cmd:)bridge_proxy_address:bridge_proxy_port ...]
+	[-b=(ssh://|socks4://|socks5://|cmd:|nc:)bridge_bind_address:bridge_bind_port [-b=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|ss://|cmd:|nc:)bridge_bind_address:bridge_bind_port ...]]] \
+	-p=([(tcp://|udp://|unix://)]proxy_address:proxy_port|-) \
+	[-p=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|ss://|cmd:|nc:)bridge_proxy_address:bridge_proxy_port ...]
 `
 
 func init() {
 	flag.StringSliceVarP(&configs, "config", "c", nil, "load from config and ignore --bind and --proxy")
 	flag.BoolVarP(&toConfig, "to-config", "t", false, "args to config")
-	flag.StringSliceVarP(&listens, "bind", "b", nil, "The first is the listening address, and then the proxy through which the listening address passes.\nIf it is not filled in, it is redirected to the pipeline.\nonly ssh and local support listening, so the last proxy must be ssh.")
+	flag.StringSliceVarP(&listens, "bind", "b", nil, "The first is the listening address, and then the proxy through which the listening address passes.\nIf it is not filled in, it is redirected to the pipeline.\nListening goes through ssh, socks4, socks5, cmd: and nc: proxies; http and shadowsocks cannot listen.")
 	flag.StringSliceVarP(&dials, "proxy", "p", nil, "The first is the dial-up address, followed by the proxy through which the dial-up address passes.")
 	flag.StringSliceVar(&allow, "allow", nil, "The allow of remote addresses.")
 	flag.DurationVar(&idleTimeout, "idle-timeout", 0, "The idle timeout for connections.")
