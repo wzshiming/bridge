@@ -46,8 +46,9 @@ func LoadConfigWithArgs(listens []string, dials []string) ([]Chain, error) {
 	return []Chain{conf}, nil
 }
 
+// anyProxy is the server of every protocol any:// serves, http, socks4, socks5 and ssh, on one address.
 func anyProxy(address string) []string {
-	return []string{"http://" + address, "socks5://" + address, "socks4://" + address, "ssh://" + address}
+	return []string{"any://" + address}
 }
 
 func LoadConfig(configs ...string) ([]Chain, error) {

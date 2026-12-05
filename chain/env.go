@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/wzshiming/bridge"
-	"github.com/wzshiming/bridge/protocols/local"
 	"github.com/wzshiming/hostmatcher"
 )
 
@@ -44,21 +43,32 @@ func NewEnvDialer(dialer bridge.Dialer) bridge.Dialer {
 	if OnlyProxy == nil && NoProxy == nil {
 		return dialer
 	}
-	l, ok := dialer.(bridge.ListenConfig)
+	l, _ := dialer.(bridge.ListenConfig)
+	lp, _ := dialer.(bridge.ListenPacketConfig)
 	if OnlyProxy != nil {
-		dialer = NewShuntDialer(local.LOCAL, dialer, OnlyProxy)
+		dialer = NewShuntDialer(Local, dialer, OnlyProxy)
 	}
 	if NoProxy != nil {
-		dialer = NewShuntDialer(dialer, local.LOCAL, NoProxy)
+		dialer = NewShuntDialer(dialer, Local, NoProxy)
 	}
-	if ok {
+	// Shunting picks by the address dialed, so listening stays with the chain.
+	switch {
+	case l != nil && lp != nil:
 		return struct {
 			bridge.Dialer
 			bridge.ListenConfig
-		}{
-			dialer,
-			l,
-		}
+			bridge.ListenPacketConfig
+		}{dialer, l, lp}
+	case l != nil:
+		return struct {
+			bridge.Dialer
+			bridge.ListenConfig
+		}{dialer, l}
+	case lp != nil:
+		return struct {
+			bridge.Dialer
+			bridge.ListenPacketConfig
+		}{dialer, lp}
 	}
 	return dialer
 }
