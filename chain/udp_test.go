@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,8 +114,8 @@ func TestUDPThroughHop(t *testing.T) {
 	}
 }
 
-// TestUDPThroughChain sends a datagram through chains whose last hop carries it inside its own stream,
-// so it crosses every hop before: the first address is the hop nearest the target, the last the one dialed first.
+// TestUDPThroughChain sends a datagram through chains: the first address is the hop nearest the target, the last the one dialed first.
+// A hop that relays datagrams from a socket of its own binds it at the far side of the hop before, so they cross every hop.
 func TestUDPThroughChain(t *testing.T) {
 	if _, err := exec.LookPath("nc"); err != nil {
 		t.Skipf("nc unavailable: %v", err)
@@ -123,6 +124,11 @@ func TestUDPThroughChain(t *testing.T) {
 		name string
 		hops []string
 	}{
+		{"socks5 over socks5", []string{"socks5://127.0.0.1:0", "socks5://u:p@127.0.0.1:0"}},
+		{"shadowsocks over socks5", []string{"ss://aes-256-gcm:p@127.0.0.1:0", "socks5://127.0.0.1:0"}},
+		{"socks5 over shadowsocks over socks5", []string{"socks5://127.0.0.1:0", "ss://aes-256-gcm:p@127.0.0.1:0", "socks5://127.0.0.1:0"}},
+		{"socks5 over ssh", []string{"socks5://127.0.0.1:0", sshExec}},
+		{"shadowsocks over ssh over socks5", []string{"ss://aes-256-gcm:p@127.0.0.1:0", sshExec, "socks5://127.0.0.1:0"}},
 		{"ssh over socks5", []string{sshExec, "socks5://127.0.0.1:0"}},
 		{"ssh over ssh", []string{sshExec, sshExec}},
 		{"ssh over http over socks4", []string{sshExec, "http://127.0.0.1:0", "socks4://127.0.0.1:0"}},
@@ -159,6 +165,71 @@ func TestUDPRefusedByStreamHops(t *testing.T) {
 		}
 		if !errors.Is(err, permuteproxy.ErrUnsupported) {
 			t.Errorf("%s: dial udp = %v, want %v", hop, err, permuteproxy.ErrUnsupported)
+		}
+	}
+}
+
+// counting is the local network, counting the datagram sockets bound through it.
+type counting struct {
+	permuteproxy.Network
+	sockets atomic.Int32
+}
+
+func (c *counting) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
+	c.sockets.Add(1)
+	return c.Network.ListenPacket(ctx, network, address)
+}
+
+// TestUDPCrossesEarlierHops checks the datagrams of a UDP relay leave from the hop before it, not from this machine.
+func TestUDPCrossesEarlierHops(t *testing.T) {
+	for _, relay := range []string{"socks5://127.0.0.1:0", "ss://aes-256-gcm:p@127.0.0.1:0"} {
+		t.Run(relay, func(t *testing.T) {
+			// near is the hop dialed first; what it binds for its clients is counted.
+			near := &counting{Network: Local}
+			hops := []string{startProxy(t, relay, Local), startProxy(t, "socks5://127.0.0.1:0", near)}
+			// own counts the sockets the chain binds on this machine itself: the one that reaches near's relay.
+			own := &counting{Network: Local}
+			d, err := Default.BridgeChain(t.Context(), own, hops...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			echoUDP(t, d, startEcho(t), "ping")
+			if got := near.sockets.Load(); got == 0 {
+				t.Error("the hop before the relay bound no datagram socket: the datagrams went around it")
+			}
+			if got := own.sockets.Load(); got != 1 {
+				t.Errorf("the chain bound %d datagram sockets on this machine, want 1", got)
+			}
+		})
+	}
+}
+
+// TestUDPRefusedBehindStreamHops checks a UDP relay behind a hop that carries streams alone fails, rather than send its datagrams around that hop.
+func TestUDPRefusedBehindStreamHops(t *testing.T) {
+	echo := startEcho(t)
+	for _, before := range []string{"http://127.0.0.1:0", "socks4://127.0.0.1:0"} {
+		for _, relay := range []string{"socks5://127.0.0.1:0", "ss://aes-256-gcm:p@127.0.0.1:0"} {
+			own := &counting{Network: Local}
+			d, err := Default.BridgeChain(t.Context(), own, startProxy(t, relay, Local), startProxy(t, before, Local))
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := d.DialContext(t.Context(), "udp", echo)
+			if err == nil {
+				conn.Close()
+			}
+			if !errors.Is(err, permuteproxy.ErrUnsupported) {
+				t.Errorf("%s over %s: dial udp = %v, want %v", relay, before, err, permuteproxy.ErrUnsupported)
+			}
+			if got := own.sockets.Load(); got != 0 {
+				t.Errorf("%s over %s: bound %d datagram sockets on this machine, want none", relay, before, got)
+			}
+			// Streams still cross both hops.
+			if conn, err := d.DialContext(t.Context(), "tcp", "192.0.2.1:1"); err == nil {
+				conn.Close()
+			} else if errors.Is(err, permuteproxy.ErrUnsupported) {
+				t.Errorf("%s over %s: dial tcp = %v", relay, before, err)
+			}
 		}
 	}
 }
