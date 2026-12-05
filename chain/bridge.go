@@ -93,7 +93,7 @@ func (b *Bridge) BridgeWithConfig(ctx context.Context, config config.Chain) erro
 	}
 
 	if len(dial.LB) != 0 && dial.LB[0] == "-" {
-		return b.bridgeProxy(ctx, listenConfig, dialer, config.IdleTimeout, listen.LB, allow)
+		return b.bridgeProxy(ctx, listenConfig, len(listens) == 0, dialer, config.IdleTimeout, listen.LB, allow)
 	} else {
 		return b.bridgeStream(ctx, listenConfig, dialer, config.IdleTimeout, listen.LB, dial.LB, allow)
 	}
@@ -195,10 +195,23 @@ func (b *Bridge) bridgeStream(ctx context.Context, listenConfig bridge.ListenCon
 	return nil
 }
 
-func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConfig, dialer bridge.Dialer, idleTimeout time.Duration, listens []string, allow hostmatcher.Matcher) error {
+// bridgeProxy serves the proxies of listens, listening through listenConfig, which is this machine if direct, and dialing through dialer.
+func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConfig, direct bool, dialer bridge.Dialer, idleTimeout time.Duration, listens []string, allow hostmatcher.Matcher) error {
 	chains, labels, err := proxyServers(listens)
 	if err != nil {
 		return err
+	}
+	if !direct {
+		for i, c := range chains {
+			c, datagrams, err := streamServer(c)
+			if err != nil {
+				return fmt.Errorf("%q: %w", logAddr(labels[i]), err)
+			}
+			if datagrams {
+				b.logger.Warn("listening through a proxy, the server takes streams only, no datagrams", "listen", logAddr(labels[i]))
+			}
+			chains[i] = c
+		}
 	}
 
 	wg := sync.WaitGroup{}
@@ -214,6 +227,9 @@ func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConf
 						return b.proxyListen(ctx, listenConfig, network, address, label, idleTimeout, allow)
 					},
 					ListenPacketFunc: func(ctx context.Context, network, address string) (net.PacketConn, error) {
+						if !direct {
+							return nil, fmt.Errorf("listen packet %s through a proxy: %w", network, permuteproxy.ErrUnsupported)
+						}
 						return proxyListenPacket(ctx, listenConfig, network, address, allow)
 					},
 				},
@@ -353,6 +369,29 @@ func (c *allowPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 			return n, addr, nil
 		}
 	}
+}
+
+// streamServer is the server c as it is served when listening through a proxy: over a stream alone, and whether it
+// would take datagrams too when listening on this machine. A proxy binds no datagram socket at an address of its far
+// side: a socks5 or shadowsocks hop binds a socket of its relay, ssh binds none it is given the address of, and netcat
+// serves one peer. So a server carried by datagrams alone, as one over quic is, is refused.
+func streamServer(c permuteproxy.Chain) (server permuteproxy.Chain, datagrams bool, err error) {
+	carriedBy := func(network string) bool {
+		over := c
+		over.Endpoint.Network = network
+		return over.Validate() == nil
+	}
+	switch c.Endpoint.Network {
+	case "":
+		if !carriedBy("tcp") {
+			return c, false, fmt.Errorf("the server is carried by datagrams, which no proxy listens for: %w", permuteproxy.ErrUnsupported)
+		}
+		datagrams = carriedBy("udp")
+		c.Endpoint.Network = "tcp"
+	case "udp", "udp4", "udp6", "unixgram":
+		return c, false, fmt.Errorf("the server is carried by %s, which no proxy listens for: %w", c.Endpoint.Network, permuteproxy.ErrUnsupported)
+	}
+	return c, datagrams, nil
 }
 
 // anyProtocols are the protocols any:// serves on one address.

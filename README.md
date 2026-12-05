@@ -84,6 +84,8 @@ bridge -b 'socks5://:1080|http://:8080' -p -
 
 A server over `quic` is carried by datagrams, as are the datagrams a shadowsocks server takes at its port:  
 `--allow` drops those of other addresses, `--idle-timeout` and `--debug` do not apply to them.  
+Listening through a proxy takes streams only, as no proxy binds a datagram socket at an address of its far side:  
+there a shadowsocks server relays TCP alone, and a server over `quic` is refused.  
 
 You can also use ssh to listen for port mapping from local port to server port,  
 due to the limitation of sshd, only 127.0.0.1 ports can be monitored.  

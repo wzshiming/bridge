@@ -2,12 +2,15 @@ package bridge_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/wzshiming/permuteproxy"
 
 	"github.com/wzshiming/bridge/chain"
 )
@@ -146,5 +149,73 @@ func TestProxyShadowsocksUDP(t *testing.T) {
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestProxyListenThroughChain checks what proxy mode serves when it listens through a proxy: a server's streams, not
+// its datagrams, so a server over quic is refused and a shadowsocks server takes streams alone.
+func TestProxyListenThroughChain(t *testing.T) {
+	want := "OK"
+	target := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Write([]byte(want))
+	}))
+	defer target.Close()
+
+	// ProxyServer[3] is an ssh proxy, which listens for its clients.
+	through := ProxyServer[3]
+
+	t.Run("quic", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		err := bridge(ctx, []string{"socks5+quic://" + freeUDPAddress(t) + "?tls_self_signed=true", through}, []string{"-"})
+		if !errors.Is(err, permuteproxy.ErrUnsupported) {
+			t.Fatalf("bridge = %v, want %v", err, permuteproxy.ErrUnsupported)
+		}
+	})
+
+	for _, scheme := range []string{"ss://aes-256-gcm:p@", "socks5://", "http+snappy://"} {
+		t.Run(scheme, func(t *testing.T) {
+			uri := scheme + freeUDPAddress(t)
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				if err := bridge(ctx, []string{uri, through}, []string{"-"}); err != nil {
+					t.Log(err)
+				}
+			}()
+
+			d, err := chain.Default.BridgeChain(ctx, chain.Local, uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := http.Client{
+				Transport: &http.Transport{DialContext: d.DialContext, DisableKeepAlives: true},
+				Timeout:   5 * time.Second,
+			}
+			for i := 0; i != 10; i++ {
+				err = func() error {
+					resp, err := client.Get(target.URL)
+					if err != nil {
+						return err
+					}
+					defer resp.Body.Close()
+					data, err := io.ReadAll(resp.Body)
+					if err != nil {
+						return err
+					}
+					if string(data) != want {
+						t.Fatalf("got %q, want %q", data, want)
+					}
+					return nil
+				}()
+				if err == nil {
+					break
+				}
+				time.Sleep(time.Second)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

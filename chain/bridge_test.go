@@ -108,3 +108,37 @@ func TestProxyListenPacketAllows(t *testing.T) {
 		t.Fatalf("over a base that binds no datagram socket = %v, want %v", err, permuteproxy.ErrUnsupported)
 	}
 }
+
+// TestStreamServer checks what each server becomes when it listens through a proxy.
+func TestStreamServer(t *testing.T) {
+	for _, tt := range []struct {
+		uri       string
+		datagrams bool // it would take datagrams too on this machine
+		refused   bool
+	}{
+		{"socks5://127.0.0.1:1", false, false},
+		{"any://127.0.0.1:1", false, false},
+		{"http+tls://127.0.0.1:1?tls_self_signed=true", false, false},
+		{"ss://aes-256-gcm:p@127.0.0.1:1", true, false},
+		{"socks5+quic://127.0.0.1:1?tls_self_signed=true", false, true},
+		{"http+snappy+quic://127.0.0.1:1?tls_self_signed=true", false, true},
+	} {
+		c, err := permuteproxy.ParseURI(tt.uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, datagrams, err := streamServer(c)
+		if tt.refused {
+			if !errors.Is(err, permuteproxy.ErrUnsupported) {
+				t.Errorf("%s: %v, want %v", tt.uri, err, permuteproxy.ErrUnsupported)
+			}
+			continue
+		}
+		if err != nil || datagrams != tt.datagrams || server.Endpoint.Network != "tcp" {
+			t.Errorf("%s: over %q, datagrams %v, %v; want over tcp, datagrams %v", tt.uri, server.Endpoint.Network, datagrams, err, tt.datagrams)
+		}
+		if err := server.Validate(); err != nil {
+			t.Errorf("%s: over tcp: %v", tt.uri, err)
+		}
+	}
+}
