@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net"
 	"os"
@@ -195,27 +196,9 @@ func (b *Bridge) bridgeStream(ctx context.Context, listenConfig bridge.ListenCon
 }
 
 func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConfig, dialer bridge.Dialer, idleTimeout time.Duration, listens []string, allow hostmatcher.Matcher) error {
-	// Each listen address is a proxy server, as any://:8080 serves http, socks4, socks5 and ssh on one port.
-	chains := make([]permuteproxy.Chain, len(listens))
-	seen := map[string]string{}
-	for i, l := range listens {
-		c, err := permuteproxy.ParseURI(l)
-		if err != nil {
-			return err
-		}
-		// Bridge accepts the connections itself, so a server is served over a stream network.
-		if c.Endpoint.Network == "" {
-			c.Endpoint.Network = "tcp"
-		}
-		if err := c.Validate(); err != nil {
-			return err
-		}
-		key := c.Endpoint.Network + " " + c.Endpoint.Address
-		if prev, ok := seen[key]; ok {
-			return fmt.Errorf("%q and %q listen at the same address, serve both with any://", logAddr(prev), logAddr(l))
-		}
-		seen[key] = l
-		chains[i] = c
+	chains, labels, err := proxyServers(listens)
+	if err != nil {
+		return err
 	}
 
 	wg := sync.WaitGroup{}
@@ -313,10 +296,72 @@ func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConf
 					return
 				}
 			}
-		}(listens[i], c)
+		}(labels[i], c)
 	}
 	wg.Wait()
 	return nil
+}
+
+// anyProtocols are the protocols any:// serves on one address.
+var anyProtocols = map[string]bool{"any": true, "http": true, "socks4": true, "socks4a": true, "socks5": true, "socks5h": true, "ssh": true}
+
+// proxyServers is the proxy server of each listen address, as any://:8080 serves http, socks4, socks5 and ssh on one port,
+// and the address each is logged by. Servers any:// can stand for that listen at one address become one any:// server,
+// so the list an earlier bridge wrote for a bare address, http, socks5, socks4 and ssh on one port, still loads.
+func proxyServers(listens []string) ([]permuteproxy.Chain, []string, error) {
+	var (
+		chains []permuteproxy.Chain
+		labels []string
+	)
+	index := map[string]int{}
+	for _, l := range listens {
+		c, err := permuteproxy.ParseURI(l)
+		if err != nil {
+			return nil, nil, err
+		}
+		// Bridge accepts the connections itself, so a server is served over a stream network.
+		if c.Endpoint.Network == "" {
+			c.Endpoint.Network = "tcp"
+		}
+		if err := c.Validate(); err != nil {
+			return nil, nil, err
+		}
+		key := c.Endpoint.Network + " " + c.Endpoint.Address
+		i, ok := index[key]
+		if !ok {
+			index[key] = len(chains)
+			chains = append(chains, c)
+			labels = append(labels, l)
+			continue
+		}
+		prev := chains[i]
+		if !anyServes(prev) || !anyServes(c) {
+			return nil, nil, fmt.Errorf("%q and %q listen at the same address, and any:// cannot serve both", logAddr(labels[i]), logAddr(l))
+		}
+		if !maps.Equal(prev.Layers[0].Options, c.Layers[0].Options) {
+			return nil, nil, fmt.Errorf("%q and %q listen at the same address with different credentials", logAddr(labels[i]), logAddr(l))
+		}
+		if prev.Layers[0].Scheme != "any" {
+			prev.Layers = []permuteproxy.Layer{{Scheme: "any", Options: prev.Layers[0].Options}}
+			chains[i] = prev
+			// The label names the address as its servers did, without the network bridge filled in.
+			labels[i] = "any" + labels[i][strings.Index(labels[i], "://"):]
+		}
+	}
+	return chains, labels, nil
+}
+
+// anyServes reports whether c is a server any:// serves too: one of its protocols alone, with credentials for its only options.
+func anyServes(c permuteproxy.Chain) bool {
+	if len(c.Layers) != 1 || !anyProtocols[c.Layers[0].Scheme] {
+		return false
+	}
+	for key := range c.Layers[0].Options {
+		if key != "username" && key != "password" {
+			return false
+		}
+	}
+	return true
 }
 
 // connListener is a listener whose connections are pushed to it rather than accepted from a socket.
