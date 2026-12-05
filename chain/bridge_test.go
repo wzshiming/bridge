@@ -1,11 +1,17 @@
 package chain
 
 import (
+	"errors"
+	"net"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/wzshiming/hostmatcher"
 	"github.com/wzshiming/permuteproxy"
+
+	"github.com/wzshiming/bridge"
 )
 
 func TestProxyServersMergesOneAddress(t *testing.T) {
@@ -35,8 +41,8 @@ func TestProxyServersMergesOneAddress(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !reflect.DeepEqual(c.Layers, want.Layers) || c.Endpoint.Address != want.Endpoint.Address || c.Endpoint.Network != "tcp" {
-					t.Errorf("chain %d = %+v, want that of %q over tcp", i, c, tt.want[i])
+				if !reflect.DeepEqual(c, want) {
+					t.Errorf("chain %d = %+v, want that of %q", i, c, tt.want[i])
 				}
 			}
 		})
@@ -54,5 +60,51 @@ func TestProxyServersRefusesWhatAnyCannotServe(t *testing.T) {
 		if _, labels, err := proxyServers(listens); err == nil {
 			t.Errorf("%s: accepted as %q", name, labels)
 		}
+	}
+}
+
+// TestProxyListenPacketAllows checks the datagram socket of a proxy server reads the datagrams of allowed addresses alone.
+func TestProxyListenPacketAllows(t *testing.T) {
+	send := func(t *testing.T, to net.Addr, payload string) {
+		t.Helper()
+		conn, err := net.Dial("udp", to.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.Write([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		allow []string
+		want  bool
+	}{
+		{"no list", nil, true},
+		{"listed", []string{"127.0.0.1"}, true},
+		{"not listed", []string{"192.0.2.1"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var allow hostmatcher.Matcher
+			if tt.allow != nil {
+				allow = hostmatcher.NewMatcher(tt.allow)
+			}
+			pc, err := proxyListenPacket(t.Context(), Local, "udp", "127.0.0.1:0", allow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pc.Close()
+			send(t, pc.LocalAddr(), "ping")
+			pc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			buf := make([]byte, 16)
+			n, _, err := pc.ReadFrom(buf)
+			if got := err == nil && string(buf[:n]) == "ping"; got != tt.want {
+				t.Fatalf("read %q, %v; want the datagram read: %v", buf[:n], err, tt.want)
+			}
+		})
+	}
+	if _, err := proxyListenPacket(t.Context(), struct{ bridge.ListenConfig }{Local}, "udp", "127.0.0.1:0", nil); !errors.Is(err, permuteproxy.ErrUnsupported) {
+		t.Fatalf("over a base that binds no datagram socket = %v, want %v", err, permuteproxy.ErrUnsupported)
 	}
 }

@@ -24,7 +24,8 @@ Bridge 是一个支持 http(s)-connect socks4/4a/5/5h ssh shadowsocks proxycomma
 | `cmd:` `command:` | 支持 | 不支持 | 支持 |
 | `nc:` `netcat:` | 支持 | 支持 | 支持 |
 
-代理可以叠加层, 用 `+` 连接: `tls`, `snappy`, `lz4` 和 `zstd`, 例如 `socks5+tls://` 或 `http+zstd://`.
+代理可以叠加层, 用 `+` 连接: `tls`, `snappy`, `lz4`, `zstd` 和 `quic`, 例如 `socks5+tls://`, `http+zstd://` 或 `socks5+quic://`.  
+`quic` 让代理跑在 QUIC (UDP) 上, 选项与 `tls` 相同.
 
 ## 示例
 
@@ -78,8 +79,12 @@ bridge -b :8080 -p - -p http://username:password@my_server1:8080
 bridge -b any://username:password@:8080 -p -
 bridge -b socks5://username:password@:1080 -p -
 bridge -b 'socks5+tls://:1080?tls_cert_file=cert.pem&tls_key_file=key.pem' -p -
+bridge -b 'socks5+quic://:1080?tls_cert_file=cert.pem&tls_key_file=key.pem' -p -
 bridge -b 'socks5://:1080|http://:8080' -p -
 ```
+
+跑在 `quic` 上的服务由数据报承载, shadowsocks 服务在其端口上收的数据报也一样:  
+`--allow` 会丢弃其他地址发来的数据报, `--idle-timeout` 和 `--debug` 对它们不起作用.  
 
 也可以通过 ssh 监听端口 本地的端口映射到服务器的端口,  
 由于 sshd 的限制只能监听 127.0.0.1 的端口,  
@@ -123,7 +128,7 @@ ProxyCommand bridge -p %h:%p -p "ssh://username@my_server?identity_file=~/.ssh/i
 | 代理 | 选项 |
 | --- | --- |
 | `ssh://` | `identity_file`, `identity_data`, `hostkey_file`, `hostkey_data`, `udp_command`; 作为服务端: `authorized_file`, `authorized_data`, `allow_exec` |
-| `tls` 层, `https://` | `tls_server_name`, `tls_skip_verify`, `tls_ca_file`; 作为服务端: `tls_cert_file`, `tls_key_file` |
+| `tls` 和 `quic` 层, `https://` | `tls_server_name`, `tls_skip_verify`, `tls_ca_file`; 作为服务端: `tls_cert_file`, `tls_key_file`, `tls_self_signed` |
 
 没有给出 `hostkey_file` 或 `hostkey_data` 时不校验 ssh 服务端的主机密钥.
 

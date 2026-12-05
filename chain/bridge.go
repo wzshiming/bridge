@@ -204,17 +204,19 @@ func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConf
 	wg := sync.WaitGroup{}
 	for i, c := range chains {
 		wg.Add(1)
-		go func(listen string, c permuteproxy.Chain) {
+		go func(label string, c permuteproxy.Chain) {
 			defer wg.Done()
-			network, host := c.Endpoint.Network, c.Endpoint.Address
-
-			// The server takes connections from bridge's accept loop, so relistening keeps those it serves.
-			conns := newConnListener(listenAddr{network, host})
-			defer conns.Close()
+			// The server binds what its layers are carried by: a stream listener, whose connections bridge accepts
+			// itself, a datagram socket, as quic and the datagrams of shadowsocks take, or both.
 			srv, err := permuteproxy.ServerEngine{
-				Base: permuteproxy.NetworkFuncs{ListenFunc: func(context.Context, string, string) (net.Listener, error) {
-					return conns, nil
-				}},
+				Base: permuteproxy.NetworkFuncs{
+					ListenFunc: func(ctx context.Context, network, address string) (net.Listener, error) {
+						return b.proxyListen(ctx, listenConfig, network, address, label, idleTimeout, allow)
+					},
+					ListenPacketFunc: func(ctx context.Context, network, address string) (net.PacketConn, error) {
+						return proxyListenPacket(ctx, listenConfig, network, address, allow)
+					},
+				},
 				Upstream: base{dialer},
 			}.Server(c)
 			if err != nil {
@@ -222,84 +224,135 @@ func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConf
 				return
 			}
 			defer srv.Close()
-			go func() {
-				if err := srv.Run(ctx); err != nil {
-					b.logger.Error("Serve", "err", err)
-				}
-			}()
-
-			listener, err := netutils.Listen(ctx, listenConfig, network, host)
-			if err != nil {
-				b.logger.Error("Listen", "err", err)
-				return
-			}
-			defer func() {
-				b.logger.Info("Close listener", "listen", host)
-				listener.Close()
-			}()
-			stop := context.AfterFunc(ctx, func() { listener.Close() })
-			defer stop()
-
-			backoff := time.Second / 10
-		loop:
-			for ctx.Err() == nil {
-				raw, err := listener.Accept()
-				if err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					if ignoreClosedErr(err) != nil {
-						b.logger.Error("Accept", "err", err)
-					}
-					for ctx.Err() == nil {
-						backoff <<= 1
-						if backoff > time.Second*30 {
-							backoff = time.Second * 30
-						}
-						b.logger.Info("Relisten", "backoff", backoff)
-						time.Sleep(backoff)
-
-						next, err := netutils.Listen(ctx, listenConfig, network, host)
-						if err == nil {
-							listener.Close()
-							listener = next
-							continue loop
-						}
-						b.logger.Error("Relisten", "err", err)
-					}
-					return
-				}
-
-				if allow != nil {
-					host, _, err := net.SplitHostPort(raw.RemoteAddr().String())
-					if err != nil {
-						b.logger.Error("SplitHostPort", "err", err)
-						raw.Close()
-						continue
-					}
-					if !allow.Match(host) {
-						b.logger.Warn("connection from remote address not in allow", "remote_addr", raw.RemoteAddr().String())
-						raw.Close()
-						continue
-					}
-				}
-
-				if b.dump {
-					raw = dump.NewDumpConn(raw, true, raw.RemoteAddr().String(), logAddr(listen))
-				}
-				if idleTimeout != 0 {
-					raw = idle.NewIdleConn(raw, idleTimeout)
-				}
-				backoff = time.Second / 10
-				if !conns.push(ctx, raw) {
-					raw.Close()
-					return
-				}
+			if err := srv.Run(ctx); err != nil && ctx.Err() == nil {
+				b.logger.Error("Serve", "err", err)
 			}
 		}(labels[i], c)
 	}
 	wg.Wait()
 	return nil
+}
+
+// proxyListen listens for a proxy server. The server takes its connections from bridge's accept loop, which relistens
+// when accepting fails, so the server keeps the connections it serves across a relisten.
+func (b *Bridge) proxyListen(ctx context.Context, listenConfig bridge.ListenConfig, network, host, label string, idleTimeout time.Duration, allow hostmatcher.Matcher) (net.Listener, error) {
+	listener, err := netutils.Listen(ctx, listenConfig, network, host)
+	if err != nil {
+		return nil, err
+	}
+	conns := newConnListener(listenAddr{network, host})
+	go func() {
+		defer conns.Close()
+		defer func() {
+			b.logger.Info("Close listener", "listen", host)
+			listener.Close()
+		}()
+		stop := context.AfterFunc(ctx, func() { listener.Close() })
+		defer stop()
+		// The server closing its listener ends the loop as well.
+		go func() {
+			select {
+			case <-conns.done:
+				listener.Close()
+			case <-ctx.Done():
+			}
+		}()
+
+		backoff := time.Second / 10
+	loop:
+		for ctx.Err() == nil && !conns.closed() {
+			raw, err := listener.Accept()
+			if err != nil {
+				if ctx.Err() != nil || conns.closed() {
+					return
+				}
+				if ignoreClosedErr(err) != nil {
+					b.logger.Error("Accept", "err", err)
+				}
+				for ctx.Err() == nil && !conns.closed() {
+					backoff <<= 1
+					if backoff > time.Second*30 {
+						backoff = time.Second * 30
+					}
+					b.logger.Info("Relisten", "backoff", backoff)
+					time.Sleep(backoff)
+
+					next, err := netutils.Listen(ctx, listenConfig, network, host)
+					if err == nil {
+						listener.Close()
+						listener = next
+						if conns.closed() {
+							return
+						}
+						continue loop
+					}
+					b.logger.Error("Relisten", "err", err)
+				}
+				return
+			}
+
+			if allow != nil {
+				host, _, err := net.SplitHostPort(raw.RemoteAddr().String())
+				if err != nil {
+					b.logger.Error("SplitHostPort", "err", err)
+					raw.Close()
+					continue
+				}
+				if !allow.Match(host) {
+					b.logger.Warn("connection from remote address not in allow", "remote_addr", raw.RemoteAddr().String())
+					raw.Close()
+					continue
+				}
+			}
+
+			if b.dump {
+				raw = dump.NewDumpConn(raw, true, raw.RemoteAddr().String(), logAddr(label))
+			}
+			if idleTimeout != 0 {
+				raw = idle.NewIdleConn(raw, idleTimeout)
+			}
+			backoff = time.Second / 10
+			if !conns.push(ctx, raw) {
+				raw.Close()
+				return
+			}
+		}
+	}()
+	return conns, nil
+}
+
+// proxyListenPacket binds the datagram socket of a proxy server, which only reads the datagrams of allowed addresses.
+func proxyListenPacket(ctx context.Context, listenConfig bridge.ListenConfig, network, address string, allow hostmatcher.Matcher) (net.PacketConn, error) {
+	l, ok := listenConfig.(bridge.ListenPacketConfig)
+	if !ok {
+		return nil, fmt.Errorf("%T could not listen packet: %w", listenConfig, permuteproxy.ErrUnsupported)
+	}
+	conn, err := l.ListenPacket(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	if allow != nil {
+		return &allowPacketConn{PacketConn: conn, allow: allow}, nil
+	}
+	return conn, nil
+}
+
+// allowPacketConn drops the datagrams of addresses that allow does not match.
+type allowPacketConn struct {
+	net.PacketConn
+	allow hostmatcher.Matcher
+}
+
+func (c *allowPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, addr, err := c.PacketConn.ReadFrom(p)
+		if err != nil {
+			return n, addr, err
+		}
+		if host, _, err := net.SplitHostPort(addr.String()); err == nil && c.allow.Match(host) {
+			return n, addr, nil
+		}
+	}
 }
 
 // anyProtocols are the protocols any:// serves on one address.
@@ -318,10 +371,6 @@ func proxyServers(listens []string) ([]permuteproxy.Chain, []string, error) {
 		c, err := permuteproxy.ParseURI(l)
 		if err != nil {
 			return nil, nil, err
-		}
-		// Bridge accepts the connections itself, so a server is served over a stream network.
-		if c.Endpoint.Network == "" {
-			c.Endpoint.Network = "tcp"
 		}
 		if err := c.Validate(); err != nil {
 			return nil, nil, err
@@ -399,6 +448,16 @@ func (l *connListener) Accept() (net.Conn, error) {
 func (l *connListener) Close() error {
 	l.once.Do(func() { close(l.done) })
 	return nil
+}
+
+// closed reports whether Close was called.
+func (l *connListener) closed() bool {
+	select {
+	case <-l.done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (l *connListener) Addr() net.Addr {

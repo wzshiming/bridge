@@ -23,7 +23,8 @@ Each proxy is a [permuteproxy](https://github.com/wzshiming/permuteproxy) URI.
 | `cmd:` `command:` | yes | no | yes |
 | `nc:` `netcat:` | yes | yes | yes |
 
-A proxy takes layers, joined with `+`: `tls`, `snappy`, `lz4` and `zstd`, as in `socks5+tls://` or `http+zstd://`.
+A proxy takes layers, joined with `+`: `tls`, `snappy`, `lz4`, `zstd` and `quic`, as in `socks5+tls://`, `http+zstd://` or `socks5+quic://`.  
+`quic` carries the proxy over QUIC, on UDP, and takes the options of `tls`.
 
 ## Example
 
@@ -77,8 +78,12 @@ Protocols listed at one address with `|` are served by `any://` together, so the
 bridge -b any://username:password@:8080 -p -
 bridge -b socks5://username:password@:1080 -p -
 bridge -b 'socks5+tls://:1080?tls_cert_file=cert.pem&tls_key_file=key.pem' -p -
+bridge -b 'socks5+quic://:1080?tls_cert_file=cert.pem&tls_key_file=key.pem' -p -
 bridge -b 'socks5://:1080|http://:8080' -p -
 ```
+
+A server over `quic` is carried by datagrams, as are the datagrams a shadowsocks server takes at its port:  
+`--allow` drops those of other addresses, `--idle-timeout` and `--debug` do not apply to them.  
 
 You can also use ssh to listen for port mapping from local port to server port,  
 due to the limitation of sshd, only 127.0.0.1 ports can be monitored.  
@@ -124,7 +129,7 @@ Options are the query of a proxy URI; one the proxy does not know is an error.
 | Proxy | Options |
 | --- | --- |
 | `ssh://` | `identity_file`, `identity_data`, `hostkey_file`, `hostkey_data`, `udp_command`; serving: `authorized_file`, `authorized_data`, `allow_exec` |
-| `tls` layer, `https://` | `tls_server_name`, `tls_skip_verify`, `tls_ca_file`; serving: `tls_cert_file`, `tls_key_file` |
+| `tls` and `quic` layers, `https://` | `tls_server_name`, `tls_skip_verify`, `tls_ca_file`; serving: `tls_cert_file`, `tls_key_file`, `tls_self_signed` |
 
 The host key of an ssh server is not checked unless `hostkey_file` or `hostkey_data` is given.
 
