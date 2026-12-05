@@ -9,29 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
-	_ "github.com/wzshiming/bridge/protocols/command"
-	_ "github.com/wzshiming/bridge/protocols/connect"
-	_ "github.com/wzshiming/bridge/protocols/netcat"
-	_ "github.com/wzshiming/bridge/protocols/permuteproxy"
-	_ "github.com/wzshiming/bridge/protocols/shadowsocks"
-	_ "github.com/wzshiming/bridge/protocols/snappy"
-	_ "github.com/wzshiming/bridge/protocols/socks4"
-	_ "github.com/wzshiming/bridge/protocols/socks5"
-	_ "github.com/wzshiming/bridge/protocols/ssh"
-	_ "github.com/wzshiming/bridge/protocols/tls"
-
-	_ "github.com/wzshiming/anyproxy/proxies/httpproxy"
-	_ "github.com/wzshiming/anyproxy/proxies/shadowsocks"
-	_ "github.com/wzshiming/anyproxy/proxies/socks4"
-	_ "github.com/wzshiming/anyproxy/proxies/socks5"
-	_ "github.com/wzshiming/anyproxy/proxies/sshproxy"
-
-	"github.com/wzshiming/anyproxy"
 	"github.com/wzshiming/permuteproxy"
+	_ "github.com/wzshiming/permuteproxy/protocols/all"
 
 	"github.com/wzshiming/bridge/chain"
 	"github.com/wzshiming/bridge/logger"
@@ -52,53 +34,42 @@ func MustProxy(addr string) (uri string) {
 	return uri
 }
 
+// newProxy serves the proxy addr names until the tests end, on a free port when it names port 0, and returns its URI.
 func newProxy(addr string) (uri string, err error) {
 	u, err := url.Parse(addr)
 	if err != nil {
 		return "", err
 	}
-	if strings.Contains(u.Scheme, "+") {
-		l := &permuteproxy.Proxy{
-			ListenConfig: &net.ListenConfig{},
-		}
-		dc, err := l.NewRunner(addr)
-		if err != nil {
-			return "", err
-		}
-		go func() {
-			err = dc.Run(ctx)
-			if err != nil {
-				slog.Error("run", "err", err)
-				return
-			}
-		}()
-		return addr, nil
-	} else {
-		proxy, err := anyproxy.NewAnyProxy(ctx, []string{addr}, &anyproxy.Config{
-			Dialer:       &net.Dialer{},
-			ListenConfig: &net.ListenConfig{},
-		})
-		if err != nil {
-			return "", err
-		}
-		host := proxy.Match(u.Host)
-		listener, err := net.Listen("tcp", u.Host)
-		if err != nil {
-			return "", err
-		}
-		u.Host = listener.Addr().String()
-		go func() {
-			for {
-				conn, err := listener.Accept()
-				if err != nil {
-					slog.Error("accept", "err", err)
-					return
-				}
-				go host.ServeConn(conn)
-			}
-		}()
-		return u.String(), nil
+	// The listener is bound here and handed to the server, so no other test takes its port in between.
+	l, err := net.Listen("tcp", u.Host)
+	if err != nil {
+		return "", err
 	}
+	u.Host = l.Addr().String()
+	serve := *u
+	// An ssh proxy is served by any://, whose ssh is anyproxy's: permuteproxy's own ssh server
+	// makes the remote-listen tests fail now and then.
+	if serve.Scheme == "ssh" {
+		serve.Scheme = "any"
+	}
+	c, err := permuteproxy.ParseURI(serve.String())
+	if err != nil {
+		l.Close()
+		return "", err
+	}
+	srv, err := permuteproxy.ServerEngine{Base: permuteproxy.NetworkFuncs{
+		ListenFunc: func(context.Context, string, string) (net.Listener, error) { return l, nil },
+	}}.Server(c)
+	if err != nil {
+		l.Close()
+		return "", err
+	}
+	go func() {
+		if err := srv.Run(ctx); err != nil {
+			slog.Error("run", "err", err)
+		}
+	}()
+	return u.String(), nil
 }
 
 var ProxyServer = []string{

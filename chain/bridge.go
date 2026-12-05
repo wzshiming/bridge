@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wzshiming/anyproxy"
 	"github.com/wzshiming/bridge"
 	"github.com/wzshiming/bridge/config"
 	"github.com/wzshiming/bridge/internal/dump"
@@ -21,10 +20,8 @@ import (
 	"github.com/wzshiming/bridge/internal/netutils"
 	"github.com/wzshiming/bridge/internal/pool"
 	"github.com/wzshiming/bridge/internal/scheme"
-	"github.com/wzshiming/bridge/logger"
-	"github.com/wzshiming/bridge/protocols/local"
-	"github.com/wzshiming/commandproxy"
 	"github.com/wzshiming/hostmatcher"
+	"github.com/wzshiming/permuteproxy"
 )
 
 type Bridge struct {
@@ -43,14 +40,14 @@ func NewBridge(logger *slog.Logger, dump bool) *Bridge {
 
 func (b *Bridge) BridgeWithConfig(ctx context.Context, config config.Chain) error {
 	var (
-		dialer       bridge.Dialer       = local.LOCAL
-		listenConfig bridge.ListenConfig = local.LOCAL
+		dialer       bridge.Dialer       = Local
+		listenConfig bridge.ListenConfig = Local
 	)
 	dial := config.Proxy[0]
 	dials := config.Proxy[1:]
 
 	if len(dials) != 0 {
-		d, err := b.chain.BridgeChainWithConfig(ctx, local.LOCAL, dials...)
+		d, err := b.chain.BridgeChainWithConfig(ctx, Local, dials...)
 		if err != nil {
 			return err
 		}
@@ -83,7 +80,7 @@ func (b *Bridge) BridgeWithConfig(ctx context.Context, config config.Chain) erro
 	listens := config.Bind[1:]
 
 	if len(listens) != 0 {
-		d, err := b.chain.BridgeChainWithConfig(ctx, local.LOCAL, listens...)
+		d, err := b.chain.BridgeChainWithConfig(ctx, Local, listens...)
 		if err != nil {
 			return err
 		}
@@ -198,43 +195,76 @@ func (b *Bridge) bridgeStream(ctx context.Context, listenConfig bridge.ListenCon
 }
 
 func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConfig, dialer bridge.Dialer, idleTimeout time.Duration, listens []string, allow hostmatcher.Matcher) error {
-	wg := sync.WaitGroup{}
-	svc, err := anyproxy.NewAnyProxy(ctx, listens, &anyproxy.Config{
-		Dialer:       dialer,
-		ListenConfig: listenConfig,
-		Logger:       logger.Wrap(b.logger, "anyproxy"),
-		BytesPool:    pool.Bytes,
-	})
-	if err != nil {
-		return err
+	// Each listen address is a proxy server, as any://:8080 serves http, socks4, socks5 and ssh on one port.
+	chains := make([]permuteproxy.Chain, len(listens))
+	seen := map[string]string{}
+	for i, l := range listens {
+		c, err := permuteproxy.ParseURI(l)
+		if err != nil {
+			return err
+		}
+		// Bridge accepts the connections itself, so a server is served over a stream network.
+		if c.Endpoint.Network == "" {
+			c.Endpoint.Network = "tcp"
+		}
+		if err := c.Validate(); err != nil {
+			return err
+		}
+		key := c.Endpoint.Network + " " + c.Endpoint.Address
+		if prev, ok := seen[key]; ok {
+			return fmt.Errorf("%q and %q listen at the same address, serve both with any://", logAddr(prev), logAddr(l))
+		}
+		seen[key] = l
+		chains[i] = c
 	}
-	hosts := svc.Hosts()
 
-	listeners := make([]net.Listener, len(listens))
-	for i, host := range hosts {
+	wg := sync.WaitGroup{}
+	for i, c := range chains {
 		wg.Add(1)
-		go func(i int, host string) {
+		go func(listen string, c permuteproxy.Chain) {
 			defer wg.Done()
+			network, host := c.Endpoint.Network, c.Endpoint.Address
 
-			listener, err := netutils.Listen(ctx, listenConfig, "tcp", host)
+			// The server takes connections from bridge's accept loop, so relistening keeps those it serves.
+			conns := newConnListener(listenAddr{network, host})
+			defer conns.Close()
+			srv, err := permuteproxy.ServerEngine{
+				Base: permuteproxy.NetworkFuncs{ListenFunc: func(context.Context, string, string) (net.Listener, error) {
+					return conns, nil
+				}},
+				Upstream: base{dialer},
+			}.Server(c)
+			if err != nil {
+				b.logger.Error("Server", "err", err)
+				return
+			}
+			defer srv.Close()
+			go func() {
+				if err := srv.Run(ctx); err != nil {
+					b.logger.Error("Serve", "err", err)
+				}
+			}()
+
+			listener, err := netutils.Listen(ctx, listenConfig, network, host)
 			if err != nil {
 				b.logger.Error("Listen", "err", err)
 				return
 			}
-
-			listeners[i] = listener
 			defer func() {
 				b.logger.Info("Close listener", "listen", host)
-				listeners[i].Close()
+				listener.Close()
 			}()
-
-			h := svc.Match(host)
+			stop := context.AfterFunc(ctx, func() { listener.Close() })
+			defer stop()
 
 			backoff := time.Second / 10
 		loop:
 			for ctx.Err() == nil {
 				raw, err := listener.Accept()
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
 					if ignoreClosedErr(err) != nil {
 						b.logger.Error("Accept", "err", err)
 					}
@@ -246,10 +276,10 @@ func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConf
 						b.logger.Info("Relisten", "backoff", backoff)
 						time.Sleep(backoff)
 
-						listener, err = netutils.Listen(ctx, listenConfig, "tcp", host)
+						next, err := netutils.Listen(ctx, listenConfig, network, host)
 						if err == nil {
-							listeners[i].Close()
-							listeners[i] = listener
+							listener.Close()
+							listener = next
 							continue loop
 						}
 						b.logger.Error("Relisten", "err", err)
@@ -271,41 +301,70 @@ func (b *Bridge) bridgeProxy(ctx context.Context, listenConfig bridge.ListenConf
 					}
 				}
 
-				h := h
 				if b.dump {
-					// In dubug mode, need to know the address of the client.
-					// Because it is debug, performance is not considered here.
-					dial := bridge.DialFunc(func(ctx context.Context, network, address string) (c net.Conn, err error) {
-						c, err = netutils.Dial(ctx, dialer, network, address)
-						if err != nil {
-							return nil, err
-						}
-						return dump.NewDumpConn(c, false, raw.RemoteAddr().String(), address), nil
-					})
-					svc, err := anyproxy.NewAnyProxy(ctx, listens, &anyproxy.Config{
-						Dialer:       dial,
-						ListenConfig: listenConfig,
-						Logger:       logger.Wrap(b.logger, "anyproxy"),
-						BytesPool:    pool.Bytes,
-					})
-					if err != nil {
-						b.logger.Error("NewAnyProxy", "err", err)
-						raw.Close()
-						return
-					}
-					h = svc.Match(host)
+					raw = dump.NewDumpConn(raw, true, raw.RemoteAddr().String(), logAddr(listen))
 				}
 				if idleTimeout != 0 {
 					raw = idle.NewIdleConn(raw, idleTimeout)
 				}
 				backoff = time.Second / 10
-				go h.ServeConn(raw)
+				if !conns.push(ctx, raw) {
+					raw.Close()
+					return
+				}
 			}
-		}(i, host)
+		}(listens[i], c)
 	}
 	wg.Wait()
 	return nil
 }
+
+// connListener is a listener whose connections are pushed to it rather than accepted from a socket.
+type connListener struct {
+	addr net.Addr
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func newConnListener(addr net.Addr) *connListener {
+	return &connListener{addr: addr, ch: make(chan net.Conn), done: make(chan struct{})}
+}
+
+// push hands conn to Accept, reporting false once the listener or ctx is closed first.
+func (l *connListener) push(ctx context.Context, conn net.Conn) bool {
+	select {
+	case l.ch <- conn:
+		return true
+	case <-l.done:
+	case <-ctx.Done():
+	}
+	return false
+}
+
+func (l *connListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.ch:
+		return conn, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *connListener) Close() error {
+	l.once.Do(func() { close(l.done) })
+	return nil
+}
+
+func (l *connListener) Addr() net.Addr {
+	return l.addr
+}
+
+// listenAddr is the address a connListener stands for.
+type listenAddr struct{ network, address string }
+
+func (a listenAddr) Network() string { return a.network }
+func (a listenAddr) String() string  { return a.address }
 
 func ignoreClosedErr(err error) error {
 	if err != nil && err != io.EOF && err != io.ErrClosedPipe && !netutils.IsClosedConnError(err) {
@@ -343,7 +402,24 @@ func step(ctx context.Context, dialer bridge.Dialer, raw io.ReadWriteCloser, dia
 		pool.Bytes.Put(buf1)
 		pool.Bytes.Put(buf2)
 	}()
-	return commandproxy.Tunnel(context.Background(), conn, raw, buf1, buf2)
+	return tunnel(conn, raw, buf1, buf2)
+}
+
+// tunnel copies both ways between c1 and c2 until one way ends, then closes both.
+func tunnel(c1, c2 io.ReadWriteCloser, buf1, buf2 []byte) error {
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := io.CopyBuffer(c1, c2, buf1)
+		errCh <- err
+	}()
+	go func() {
+		_, err := io.CopyBuffer(c2, c1, buf2)
+		errCh <- err
+	}()
+	err := <-errCh
+	c1.Close()
+	c2.Close()
+	return err
 }
 
 func ShowChainWithConfig(config config.Chain) string {
