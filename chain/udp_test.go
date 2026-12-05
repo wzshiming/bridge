@@ -131,10 +131,9 @@ func TestUDPThroughChain(t *testing.T) {
 		{"shadowsocks over ssh over socks5", []string{"ss://aes-256-gcm:p@127.0.0.1:0", sshExec, "socks5://127.0.0.1:0"}},
 		{"ssh over socks5", []string{sshExec, "socks5://127.0.0.1:0"}},
 		{"ssh over ssh", []string{sshExec, sshExec}},
-		// No ssh hop is right behind an http one: the http client drops what a target sends with the proxy's answer, as an ssh server does its banner.
-		{"ssh over socks4 over http", []string{sshExec, "socks4://127.0.0.1:0", "http://127.0.0.1:0"}},
+		{"ssh over http over socks4", []string{sshExec, "http://127.0.0.1:0", "socks4://127.0.0.1:0"}},
 		{"ssh over shadowsocks over ssh", []string{sshExec, "ss://aes-256-gcm:p@127.0.0.1:0", sshExec}},
-		{"nc run by ssh over socks5 over http", []string{"nc:", sshExec, "socks5://127.0.0.1:0", "http://127.0.0.1:0"}},
+		{"nc run by ssh over http", []string{"nc:", sshExec, "http://127.0.0.1:0"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			hops := make([]string, len(tt.hops))

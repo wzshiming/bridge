@@ -18,7 +18,7 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.34 // indirect
 	github.com/wzshiming/anyproxy v0.10.0 // indirect
 	github.com/wzshiming/cmux v0.6.0 // indirect
-	github.com/wzshiming/httpproxy v0.7.0 // indirect
+	github.com/wzshiming/httpproxy v0.7.1-0.20261205165007-b049d29c3ed2 // indirect
 	github.com/wzshiming/shadowsocks v0.6.0 // indirect
 	github.com/wzshiming/socks4 v0.6.0 // indirect
 	github.com/wzshiming/socks5 v0.10.0 // indirect

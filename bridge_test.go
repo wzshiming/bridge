@@ -47,11 +47,6 @@ func newProxy(addr string) (uri string, err error) {
 	}
 	u.Host = l.Addr().String()
 	serve := *u
-	// An ssh proxy is served by any://, whose ssh is anyproxy's: permuteproxy's own ssh server
-	// makes the remote-listen tests fail now and then.
-	if serve.Scheme == "ssh" {
-		serve.Scheme = "any"
-	}
 	c, err := permuteproxy.ParseURI(serve.String())
 	if err != nil {
 		l.Close()
