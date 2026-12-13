@@ -1,0 +1,23 @@
+name: Test
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+    - name: Set up Go
+      uses: actions/setup-go@v6
+      with:
+        go-version-file: go.mod
+    - name: Build
+      run: go build ./...
+    - name: Vet
+      run: go vet ./...
+    - name: Test
+      run: go test -race -timeout 10m ./...
