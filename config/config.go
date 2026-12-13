@@ -18,7 +18,8 @@ func LoadConfigWithArgs(listens []string, dials []string) ([]Chain, error) {
 		if len(proxies) == 1 {
 			network, address, _ := scheme.SplitSchemeAddr(proxies[0])
 			if network == "tcp" {
-				proxies = anyProxy(address)
+				// any:// serves http, socks4, socks5 and ssh on one address.
+				proxies = []string{"any://" + address}
 			}
 		}
 		listens[0] = strings.Join(proxies, "|")
@@ -44,10 +45,6 @@ func LoadConfigWithArgs(listens []string, dials []string) ([]Chain, error) {
 		return nil, err
 	}
 	return []Chain{conf}, nil
-}
-
-func anyProxy(address string) []string {
-	return []string{"http://" + address, "socks5://" + address, "socks4://" + address, "ssh://" + address}
 }
 
 func LoadConfig(configs ...string) ([]Chain, error) {
