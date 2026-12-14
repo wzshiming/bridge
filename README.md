@@ -69,21 +69,6 @@ More of the time I'm acting as a ssh proxy.
 ProxyCommand bridge -p %h:%p -p "ssh://username@my_server?identity_file=~/.ssh/id_rsa"
 ```
 
-## Usage
-
-``` text
-Usage: bridge [-d] \
-	[-b=[[tcp://]bind_address]:bind_port \
-	[-b=ssh://bridge_bind_address:bridge_bind_port [-b=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|cmd:)bridge_bind_address:bridge_bind_port ...]]] \ // 
-	-p=([tcp://]proxy_address:proxy_port|-) \
-	[-p=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|cmd:)bridge_proxy_address:bridge_proxy_port ...]
-  -b, --bind strings    The first is the listening address, and then the proxy through which the listening address passes.
-                        If it is not filled in, it is redirected to the pipeline.
-                        only SSH and local support listening, so the last proxy must be ssh.
-  -d, --debug           Output the communication data.
-  -p, --proxy strings   The first is the dial-up address, followed by the proxy through which the dial-up address passes.
-```
-
 ## Installation
 
 ``` shell

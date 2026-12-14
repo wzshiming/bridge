@@ -142,6 +142,9 @@ func TestBackoffManagerLogOmitsUserInfo(t *testing.T) {
 			if rec["previous"] != safeHop {
 				t.Errorf("previous = %v, want %q", rec["previous"], safeHop)
 			}
+			if rec["network"] != "tcp" {
+				t.Errorf("network = %v, want %q", rec["network"], "tcp")
+			}
 			if got, ok := rec["target"]; ok != tt.wantTarget || ok && got != target {
 				t.Errorf("target = %v (present %v), want %q (present %v)", got, ok, target, tt.wantTarget)
 			}

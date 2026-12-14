@@ -15,93 +15,38 @@ import (
 	"github.com/wzshiming/bridge/logger"
 )
 
-// BridgeChain is a bridger that supports multiple crossing of bridger.
+// BridgeChain crosses multiple hops, each one a permuteproxy URI.
 type BridgeChain struct {
-	DialerFunc   func(dialer bridge.Dialer) bridge.Dialer
-	proto        map[string]bridge.Bridger
-	defaultProto bridge.Bridger
+	DialerFunc func(dialer bridge.Dialer) bridge.Dialer
 }
 
 // NewBridgeChain create a new BridgeChain.
 func NewBridgeChain() *BridgeChain {
 	return &BridgeChain{
-		proto:      map[string]bridge.Bridger{},
 		DialerFunc: NewEnvDialer,
 	}
 }
 
-// BridgeChain is multiple crossing of bridge.
+// BridgeChain crosses the hops of addresses, the last one first, each a permuteproxy URI or several joined with "|".
 func (b *BridgeChain) BridgeChain(ctx context.Context, dialer bridge.Dialer, addresses ...string) (bridge.Dialer, error) {
-	if len(addresses) == 0 {
-		return dialer, nil
+	for i := len(addresses) - 1; i >= 0; i-- {
+		dialer = newBackoffManager(dialer, permuteProxy, strings.Split(addresses[i], "|"))
 	}
-	address := addresses[len(addresses)-1]
-	d := b.multiDial(dialer, strings.Split(address, "|"))
-
-	addresses = addresses[:len(addresses)-1]
-	if len(addresses) == 0 {
-		return d, nil
-	}
-	return b.BridgeChain(ctx, d, addresses...)
+	return dialer, nil
 }
 
-// BridgeChainWithConfig is multiple crossing of bridge.
+// BridgeChainWithConfig crosses the hops of addresses as BridgeChain does, then wraps the chain with DialerFunc.
 func (b *BridgeChain) BridgeChainWithConfig(ctx context.Context, dialer bridge.Dialer, addresses ...config.Node) (bridge.Dialer, error) {
 	if len(addresses) == 0 {
 		return dialer, nil
 	}
-	d, err := b.bridgeChainWithConfig(ctx, dialer, addresses...)
-	if err != nil {
-		return nil, err
+	for i := len(addresses) - 1; i >= 0; i-- {
+		dialer = newBackoffManager(dialer, permuteProxy, addresses[i].LB)
 	}
 	if b.DialerFunc != nil {
-		d = b.DialerFunc(d)
+		dialer = b.DialerFunc(dialer)
 	}
-	return d, nil
-}
-func (b *BridgeChain) bridgeChainWithConfig(ctx context.Context, dialer bridge.Dialer, addresses ...config.Node) (bridge.Dialer, error) {
-	if len(addresses) == 0 {
-		return dialer, nil
-	}
-	address := addresses[len(addresses)-1]
-
-	d := b.multiDial(dialer, address.LB)
-
-	addresses = addresses[:len(addresses)-1]
-	if len(addresses) == 0 {
-		return d, nil
-	}
-	return b.bridgeChainWithConfig(ctx, d, addresses...)
-}
-
-func (b *BridgeChain) multiDial(dialer bridge.Dialer, addresses []string) bridge.Dialer {
-	return newBackoffManager(dialer, b.singleDial, addresses)
-}
-
-func (b *BridgeChain) singleDial(ctx context.Context, dialer bridge.Dialer, address string) (bridge.Dialer, error) {
-	sch, _, ok := scheme.SplitSchemeAddr(address)
-	if !ok {
-		return nil, fmt.Errorf("unsupported protocol format %q", address)
-	}
-	bridger, ok := b.proto[sch]
-	if !ok {
-		if b.defaultProto == nil {
-			return nil, fmt.Errorf("unsupported protocol %q", sch)
-		}
-		bridger = b.defaultProto
-	}
-	return bridger.Bridge(ctx, dialer, address)
-}
-
-// Register is register a new bridger for BridgeChain.
-func (b *BridgeChain) Register(name string, bridger bridge.Bridger) error {
-	b.proto[name] = bridger
-	return nil
-}
-
-// RegisterDefault is register a default bridger for BridgeChain.
-func (b *BridgeChain) RegisterDefault(bridger bridge.Bridger) {
-	b.defaultProto = bridger
+	return dialer, nil
 }
 
 type backoffManager struct {
@@ -172,7 +117,11 @@ func (u *backoffManager) backoff(index int, count uint64) {
 	u.backoffCount[index] += count
 }
 
-func (u *backoffManager) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+// errHopCannot is what a hop that lacks an operation fails it with, before any target is tried.
+var errHopCannot = errors.New("could not")
+
+// pick takes the least backed off hop, building its dialer the first time.
+func (u *backoffManager) pick(ctx context.Context, network string) (int, bridge.Dialer, string, error) {
 	u.mut.Lock()
 	index := u.useLeastIndex()
 	addr := u.addresses[index]
@@ -180,96 +129,71 @@ func (u *backoffManager) dialContext(ctx context.Context, network, address strin
 	dialer := u.dialers[index]
 	u.mut.Unlock()
 
-	if dialer == nil {
-		d, err := u.bridgeFunc(ctx, u.baseDialer, addr)
-		if err != nil {
-			logger.Std.Warn("failed dial", "err", err, "previous", previous)
-			u.backoff(index, 16)
-			return nil, err
-		}
-		dialer = d
-
-		u.mut.Lock()
-		u.dialers[index] = d
-		u.mut.Unlock()
+	if dialer != nil {
+		return index, dialer, previous, nil
 	}
-
-	conn, err := dialer.DialContext(ctx, network, address)
+	d, err := u.bridgeFunc(ctx, u.baseDialer, addr)
 	if err != nil {
-		logger.Std.Warn("failed dial target", "err", err, "previous", previous, "target", address)
-		u.backoff(index, 8)
-		return nil, err
+		logger.Std.Warn("failed dial", "err", err, "previous", previous, "network", network)
+		u.backoff(index, 16)
+		return index, nil, previous, err
 	}
+	u.mut.Lock()
+	u.dialers[index] = d
+	u.mut.Unlock()
+	return index, d, previous, nil
+}
 
-	logger.Std.Info("success dial target", "previous", previous, "target", address)
-	return conn, nil
+// try does op on a hop, retrying on others for up to half of them, and backs off a hop op fails on.
+func try[T any](ctx context.Context, u *backoffManager, action, network, target string, op func(bridge.Dialer) (T, error)) (T, error) {
+	var errs []error
+	tryTimes := len(u.addresses)/2 + 1
+	for i := 0; i < tryTimes; i++ {
+		index, dialer, previous, err := u.pick(ctx, network)
+		if err == nil {
+			var t T
+			t, err = op(dialer)
+			if err == nil {
+				logger.Std.Info("success "+action+" target", "previous", previous, "network", network, "target", target)
+				return t, nil
+			}
+			if errors.Is(err, errHopCannot) {
+				logger.Std.Warn("failed "+action, "err", err, "previous", previous, "network", network)
+			} else {
+				logger.Std.Warn("failed "+action+" target", "err", err, "previous", previous, "network", network, "target", target)
+			}
+			u.backoff(index, 8)
+		}
+		errs = append(errs, err)
+	}
+	var zero T
+	return zero, errors.Join(errs...)
 }
 
 func (u *backoffManager) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	var errs []error
-	tryTimes := len(u.addresses)/2 + 1
-	for i := 0; i < tryTimes; i++ {
-		conn, err := u.dialContext(ctx, network, address)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		return conn, nil
-	}
-	return nil, errors.Join(errs...)
-}
-
-func (u *backoffManager) listen(ctx context.Context, network, address string) (net.Listener, error) {
-	u.mut.Lock()
-	index := u.useLeastIndex()
-	addr := u.addresses[index]
-	previous := u.logAddrs[index]
-	dialer := u.dialers[index]
-	u.mut.Unlock()
-
-	if dialer == nil {
-		d, err := u.bridgeFunc(ctx, u.baseDialer, addr)
-		if err != nil {
-			logger.Std.Warn("failed dial", "err", err, "previous", previous)
-			u.backoff(index, 16)
-			return nil, err
-		}
-		dialer = d
-
-		u.mut.Lock()
-		u.dialers[index] = d
-		u.mut.Unlock()
-	}
-
-	l, ok := dialer.(bridge.ListenConfig)
-	if !ok || l == nil {
-		err := fmt.Errorf("the previous proxy %T could not listen", dialer)
-		logger.Std.Warn("failed listen", "err", err, "previous", previous)
-		u.backoff(index, 8)
-		return nil, err
-	}
-
-	listener, err := l.Listen(ctx, network, address)
-	if err != nil {
-		logger.Std.Warn("failed listen target", "err", err, "previous", previous, "target", address)
-		u.backoff(index, 8)
-		return nil, err
-	}
-
-	logger.Std.Info("success listen target", "previous", previous, "target", address)
-	return listener, nil
+	return try(ctx, u, "dial", network, address, func(d bridge.Dialer) (net.Conn, error) {
+		return d.DialContext(ctx, network, address)
+	})
 }
 
 func (u *backoffManager) Listen(ctx context.Context, network, address string) (net.Listener, error) {
-	var errs []error
-	tryTimes := len(u.addresses)/2 + 1
-	for i := 0; i < tryTimes; i++ {
-		listener, err := u.listen(ctx, network, address)
-		if err != nil {
-			errs = append(errs, err)
-			continue
+	return try(ctx, u, "listen", network, address, func(d bridge.Dialer) (net.Listener, error) {
+		l, ok := d.(bridge.ListenConfig)
+		if !ok {
+			return nil, fmt.Errorf("the previous proxy %T %w listen", d, errHopCannot)
 		}
-		return listener, nil
-	}
-	return nil, errors.Join(errs...)
+		return l.Listen(ctx, network, address)
+	})
+}
+
+// ListenPacket binds a datagram socket at the far side of the hop, which is where the next hop's own sockets belong:
+// a UDP relay's datagrams then cross this hop as its streams do, or fail if the hop carries none.
+func (u *backoffManager) ListenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
+	return try(ctx, u, "listen packet", network, address, func(d bridge.Dialer) (net.PacketConn, error) {
+		l, ok := d.(bridge.ListenPacketConfig)
+		if !ok {
+			return nil, fmt.Errorf("the previous proxy %T %w listen packet", d, errHopCannot)
+		}
+		return l.ListenPacket(ctx, network, address)
+	})
 }

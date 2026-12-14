@@ -68,21 +68,6 @@ bridge -b :8080 -b ssh://username:password@my_server:22 -p 127.0.0.1:80
 ProxyCommand bridge -p %h:%p -p "ssh://username@my_server?identity_file=~/.ssh/id_rsa"
 ```
 
-## 用法
-
-``` text
-Usage: bridge [-d] \
-	[-b=[[tcp://]bind_address]:bind_port \
-	[-b=ssh://bridge_bind_address:bridge_bind_port [-b=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|cmd:)bridge_bind_address:bridge_bind_port ...]]] \ // 
-	-p=([tcp://]proxy_address:proxy_port|-) \
-	[-p=(socks4://|socks4a://|socks5://|socks5h://|https://|http://|ssh://|cmd:)bridge_proxy_address:bridge_proxy_port ...]
-  -b, --bind strings    第一个是侦听地址，然后是侦听地址通过的代理。
-                        如果未填写，则重定向到管道。
-                        只有ssh和本地支持监听，所以最后一个代理必须是ssh。
-  -d, --debug           输出通信数据。
-  -p, --proxy strings   第一个是拨号地址，然后是拨号地址通过的代理。
-```
-
 ## 安装
 
 ``` shell
