@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/wzshiming/bridge"
+	"github.com/wzshiming/bridge/config"
 	"github.com/wzshiming/bridge/logger"
 )
 
@@ -167,5 +169,57 @@ func TestLogAddr(t *testing.T) {
 		if got := logAddr(in); got != want {
 			t.Errorf("logAddr(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestHopFuncBuildsEachHopWithItsIndex(t *testing.T) {
+	var built, crossed []string
+	base := bridge.DialFunc(func(_ context.Context, network, address string) (net.Conn, error) {
+		crossed = append(crossed, "base "+address)
+		return struct{ net.Conn }{}, nil
+	})
+	b := BridgeChain{HopFunc: func(_ context.Context, index int, previous bridge.Dialer, address string) (bridge.Dialer, error) {
+		built = append(built, fmt.Sprintf("%d %s", index, address))
+		return bridge.DialFunc(func(ctx context.Context, network, target string) (net.Conn, error) {
+			crossed = append(crossed, address)
+			return previous.DialContext(ctx, network, target)
+		}), nil
+	}}
+	d, err := b.BridgeChain(context.Background(), base, "near", "far")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := d.DialContext(context.Background(), "tcp", target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"0 near", "1 far"}; !slices.Equal(built, want) {
+		t.Errorf("built %q, want %q, each once", built, want)
+	}
+	if want := []string{"near", "far", "base " + target, "near", "far", "base " + target}; !slices.Equal(crossed, want) {
+		t.Errorf("crossed %q, want %q", crossed, want)
+	}
+
+	built = nil
+	if _, err := b.BridgeChainWithConfig(context.Background(), base, config.Node{LB: []string{"a", "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(built) != 0 {
+		t.Errorf("built %q before the first use, want none", built)
+	}
+}
+
+func TestHopFuncErrorFailsTheDial(t *testing.T) {
+	captureLog(t)
+	b := BridgeChain{HopFunc: func(context.Context, int, bridge.Dialer, string) (bridge.Dialer, error) {
+		return nil, errBuild
+	}}
+	d, err := b.BridgeChain(context.Background(), nil, rawHop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.DialContext(context.Background(), "tcp", target); !errors.Is(err, errBuild) {
+		t.Errorf("err = %v, want %v", err, errBuild)
 	}
 }
