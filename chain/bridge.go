@@ -472,7 +472,7 @@ func (a listenAddr) Network() string { return a.network }
 func (a listenAddr) String() string  { return a.address }
 
 func ignoreClosedErr(err error) error {
-	if err != nil && err != io.EOF && err != io.ErrClosedPipe && !netutils.IsClosedConnError(err) {
+	if err != nil && err != io.EOF && err != io.ErrClosedPipe && !bridge.IsClosedConnError(err) {
 		return err
 	}
 	return nil
