@@ -49,7 +49,7 @@ func TestDefaultPort(t *testing.T) {
 	} {
 		t.Run(uri, func(t *testing.T) {
 			base := &recorder{}
-			d, err := permuteProxy(t.Context(), base, uri)
+			d, err := Hop(t.Context(), base, uri)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,7 @@ func TestDefaultPort(t *testing.T) {
 
 func TestRejectsHopsThatAreNoClient(t *testing.T) {
 	for _, uri := range []string{"unknown://proxy.test:1", "unknown:", "socks5:", "socks5://proxy.test:1?unknown=1", "tls+socks5://proxy.test:1", "tls:", "snappy:", "tls://proxy.test:443", "tls:proxy.test?insecure=true"} {
-		if _, err := permuteProxy(t.Context(), &recorder{}, uri); err == nil {
+		if _, err := Hop(t.Context(), &recorder{}, uri); err == nil {
 			t.Errorf("%s: accepted", uri)
 		}
 	}
@@ -90,7 +90,7 @@ func TestServerNameDefaultsToTheProxyHost(t *testing.T) {
 			toServer := bridge.DialFunc(func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 			})
-			d, err := permuteProxy(t.Context(), toServer, uri)
+			d, err := Hop(t.Context(), toServer, uri)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestCommandHops(t *testing.T) {
 	} {
 		t.Run(tt.uri+" "+tt.network, func(t *testing.T) {
 			base := &commands{}
-			d, err := permuteProxy(t.Context(), base, tt.uri)
+			d, err := Hop(t.Context(), base, tt.uri)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,12 +155,12 @@ func TestCommandHops(t *testing.T) {
 
 func TestCommandHopRejectsBadCommands(t *testing.T) {
 	for _, uri := range []string{"cmd:", "cmd:nc %x"} {
-		if _, err := permuteProxy(t.Context(), &commands{}, uri); err == nil {
+		if _, err := Hop(t.Context(), &commands{}, uri); err == nil {
 			t.Errorf("%s: accepted", uri)
 		}
 	}
 	for _, uri := range []string{"cmd:nc %h %p", "nc:"} {
-		d, err := permuteProxy(t.Context(), &recorder{}, uri)
+		d, err := Hop(t.Context(), &recorder{}, uri)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -220,11 +220,11 @@ func TestCommandHopOverSSH(t *testing.T) {
 		io.Copy(conn, conn)
 	}()
 
-	ssh, err := permuteProxy(t.Context(), nil, "ssh://u:p@"+address)
+	ssh, err := Hop(t.Context(), nil, "ssh://u:p@"+address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := permuteProxy(t.Context(), ssh, "cmd:nc %h %p")
+	d, err := Hop(t.Context(), ssh, "cmd:nc %h %p")
 	if err != nil {
 		t.Fatal(err)
 	}

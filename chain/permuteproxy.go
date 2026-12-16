@@ -13,12 +13,12 @@ import (
 // Local is the network of this machine, what a chain's first hop is crossed over: each network permuteproxy has registered, by its name.
 var Local = permuteproxy.DefaultNetwork
 
-// permuteProxy crosses one hop over dialer. The hop is a permuteproxy URI that is a client:
+// Hop crosses one hop over dialer, or over Local if dialer is nil. The hop is a permuteproxy URI that is a client:
 //
 //	socks5://[username:password@]{address}  a proxy, optionally over layers as in socks5+tls://
 //	cmd:{command}                           a command run per connection, %h and %p filled with its host and port
 //	nc:[prefix]                             netcat run per connection, behind prefix as in nc:ssh host
-func permuteProxy(ctx context.Context, dialer bridge.Dialer, addr string) (bridge.Dialer, error) {
+func Hop(ctx context.Context, dialer bridge.Dialer, addr string) (bridge.Dialer, error) {
 	if dialer == nil {
 		dialer = Local
 	}
