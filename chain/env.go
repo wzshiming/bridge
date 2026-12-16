@@ -65,10 +65,7 @@ func NewEnvDialer(dialer bridge.Dialer) bridge.Dialer {
 			bridge.ListenConfig
 		}{dialer, l}
 	case lp != nil:
-		return struct {
-			bridge.Dialer
-			bridge.ListenPacketConfig
-		}{dialer, lp}
+		return bridge.PacketDialer{Dialer: dialer, ListenPacketConfig: lp}
 	}
 	return dialer
 }

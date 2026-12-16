@@ -56,3 +56,10 @@ type BridgeFunc func(ctx context.Context, dialer Dialer, address string) (Dialer
 func (b BridgeFunc) Bridge(ctx context.Context, dialer Dialer, address string) (Dialer, error) {
 	return b(ctx, dialer, address)
 }
+
+// PacketDialer is a Dialer that listens for datagrams with ListenPacketConfig, which can be another dialer's: one that
+// gives a Dialer a ListenPacket, or a ListenPacket other than its own.
+type PacketDialer struct {
+	Dialer
+	ListenPacketConfig
+}
