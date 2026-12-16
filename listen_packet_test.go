@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -35,5 +36,34 @@ func TestListenPacketConfigFuncPassesArgumentsAndResults(t *testing.T) {
 	}
 	if err != wantErr {
 		t.Errorf("ListenPacket returned err %v, want %v", err, wantErr)
+	}
+}
+
+func TestPacketDialerDialsWithItsDialerAndListensWithItsListenPacketConfig(t *testing.T) {
+	errDial, errListen := errors.New("dial"), errors.New("listen packet")
+	var calls []string
+	var dialer bridgepkg.Dialer = bridgepkg.PacketDialer{
+		Dialer: bridgepkg.DialFunc(func(ctx context.Context, network, address string) (net.Conn, error) {
+			calls = append(calls, "dial "+network+" "+address)
+			return nil, errDial
+		}),
+		ListenPacketConfig: bridgepkg.ListenPacketConfigFunc(func(ctx context.Context, network, address string) (net.PacketConn, error) {
+			calls = append(calls, "listen "+network+" "+address)
+			return nil, errListen
+		}),
+	}
+	listen, ok := dialer.(bridgepkg.ListenPacketConfig)
+	if !ok {
+		t.Fatal("PacketDialer is not a ListenPacketConfig")
+	}
+	if _, err := dialer.DialContext(context.Background(), "tcp", "example.com:80"); err != errDial {
+		t.Errorf("DialContext returned %v, want %v", err, errDial)
+	}
+	if _, err := listen.ListenPacket(context.Background(), "udp", ":0"); err != errListen {
+		t.Errorf("ListenPacket returned %v, want %v", err, errListen)
+	}
+	want := []string{"dial tcp example.com:80", "listen udp :0"}
+	if fmt.Sprint(calls) != fmt.Sprint(want) {
+		t.Errorf("calls = %q, want %q", calls, want)
 	}
 }

@@ -84,12 +84,9 @@ func echoThroughHop(t *testing.T, base bridge.Dialer) {
 
 func TestClientSocketFromBase(t *testing.T) {
 	var opened atomic.Int32
-	echoThroughHop(t, struct {
-		bridge.Dialer
-		bridge.ListenPacketConfig
-	}{
-		&net.Dialer{},
-		bridge.ListenPacketConfigFunc(func(ctx context.Context, network, address string) (net.PacketConn, error) {
+	echoThroughHop(t, bridge.PacketDialer{
+		Dialer: &net.Dialer{},
+		ListenPacketConfig: bridge.ListenPacketConfigFunc(func(ctx context.Context, network, address string) (net.PacketConn, error) {
 			opened.Add(1)
 			return (&net.ListenConfig{}).ListenPacket(ctx, network, address)
 		}),
