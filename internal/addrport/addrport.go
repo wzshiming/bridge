@@ -3,6 +3,7 @@
 package addrport
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 )
@@ -17,6 +18,11 @@ type Reader interface {
 // Writer is a conn that writes a datagram to an AddrPort, see Reader.
 type Writer interface {
 	WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
+}
+
+// TryWriter is a Writer that can tell a write that would wait, in place of waiting, see TryWriteTo.
+type TryWriter interface {
+	TryWriteToAddrPort(b []byte, addr netip.AddrPort) (int, error)
 }
 
 // ReadFrom reads a datagram from conn. The address is the zero AddrPort if it is no IP address and port.
@@ -48,4 +54,12 @@ func WriteTo(conn net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
 		return conn.WriteToUDPAddrPort(b, addr)
 	}
 	return conn.WriteTo(b, net.UDPAddrFromAddrPort(addr))
+}
+
+// TryWriteTo writes the datagram b to addr with conn, if it is a TryWriter, and else fails with errors.ErrUnsupported.
+func TryWriteTo(conn net.PacketConn, b []byte, addr netip.AddrPort) (int, error) {
+	if conn, ok := conn.(TryWriter); ok {
+		return conn.TryWriteToAddrPort(b, addr)
+	}
+	return 0, errors.ErrUnsupported
 }

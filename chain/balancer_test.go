@@ -382,6 +382,13 @@ func TestChainLeavesAStuckSSHConnection(t *testing.T) {
 }
 
 // TestHeldConnsKeepWhatTheyAre has a conn that can address any destination stay a net.PacketConn, and no other become one.
+// tryingConn is a full cone conn that tells that a write would wait.
+type tryingConn struct{ *net.UDPConn }
+
+var errWouldWait = errors.New("would wait")
+
+func (tryingConn) TryWriteToAddrPort([]byte, netip.AddrPort) (int, error) { return 0, errWouldWait }
+
 func TestHeldConnsKeepWhatTheyAre(t *testing.T) {
 	packets, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -408,5 +415,12 @@ func TestHeldConnsKeepWhatTheyAre(t *testing.T) {
 	}
 	if n, from, err := full.ReadFromAddrPort(make([]byte, 8)); err != nil || n != 1 || from != self {
 		t.Fatalf("read %d from %v, %v; want 1 from %v", n, from, err, self)
+	}
+	for conn, want := range map[net.Conn]error{struct{ *net.UDPConn }{packets}: errors.ErrUnsupported, tryingConn{packets}: errWouldWait} {
+		if _, err := holdConn(conn, func() {}).(interface {
+			TryWriteToAddrPort([]byte, netip.AddrPort) (int, error)
+		}).TryWriteToAddrPort([]byte("x"), self); !errors.Is(err, want) {
+			t.Errorf("try to write with a %T = %v, want %v", conn, err, want)
+		}
 	}
 }

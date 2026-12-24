@@ -61,6 +61,12 @@ func (p packets) WriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
 	return addrport.WriteTo(p.inner, b, addr)
 }
 
+// TryWriteToAddrPort writes as WriteToAddrPort does, but fails in place of waiting, with the error of the conn it holds,
+// or with errors.ErrUnsupported where that conn cannot tell.
+func (p packets) TryWriteToAddrPort(b []byte, addr netip.AddrPort) (int, error) {
+	return addrport.TryWriteTo(p.inner, b, addr)
+}
+
 type heldPacketConn struct {
 	net.PacketConn
 	packets
