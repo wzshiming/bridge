@@ -28,8 +28,8 @@ var (
 	errTarget = errors.New("target failed")
 )
 
-// hop is a fake previous proxy that can both dial and listen.
-type hop struct {
+// fakeHop is a fake previous proxy that can both dial and listen.
+type fakeHop struct {
 	bridge.DialFunc
 	bridge.ListenConfigFunc
 }
@@ -61,7 +61,7 @@ func lastRecord(t *testing.T, buf *bytes.Buffer) map[string]any {
 	return rec
 }
 
-func TestBackoffManagerLogOmitsUserInfo(t *testing.T) {
+func TestBalancerLogOmitsUserInfo(t *testing.T) {
 	tests := []struct {
 		name       string
 		listen     bool
@@ -89,7 +89,7 @@ func TestBackoffManagerLogOmitsUserInfo(t *testing.T) {
 				if tt.build != nil {
 					return nil, tt.build
 				}
-				h := hop{
+				h := fakeHop{
 					DialFunc: func(_ context.Context, network, address string) (net.Conn, error) {
 						record(network, address)
 						if tt.target != nil {
@@ -111,7 +111,7 @@ func TestBackoffManagerLogOmitsUserInfo(t *testing.T) {
 				return h, nil
 			}
 
-			m := newBackoffManager(nil, build, []string{rawHop})
+			m := newBalancer(t.Context(), nil, build, []string{rawHop}, nil)
 			var err error
 			if tt.listen {
 				_, err = m.Listen(context.Background(), "tcp", target)
