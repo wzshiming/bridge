@@ -45,11 +45,14 @@ func (b *Bridge) BridgeWithConfig(ctx context.Context, config config.Chain) erro
 		dialer       bridge.Dialer       = Local
 		listenConfig bridge.ListenConfig = Local
 	)
+	// The hops are out of use once this returns; what still goes through them keeps them open.
+	chainCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	dial := config.Proxy[0]
 	dials := config.Proxy[1:]
 
 	if len(dials) != 0 {
-		d, err := b.chain.BridgeChainWithConfig(ctx, Local, dials...)
+		d, err := b.chain.BridgeChainWithConfig(chainCtx, Local, dials...)
 		if err != nil {
 			return err
 		}
@@ -82,7 +85,7 @@ func (b *Bridge) BridgeWithConfig(ctx context.Context, config config.Chain) erro
 	listens := config.Bind[1:]
 
 	if len(listens) != 0 {
-		d, err := b.chain.BridgeChainWithConfig(ctx, Local, listens...)
+		d, err := b.chain.BridgeChainWithConfig(chainCtx, Local, listens...)
 		if err != nil {
 			return err
 		}
@@ -514,11 +517,11 @@ func step(ctx context.Context, dialer bridge.Dialer, raw io.ReadWriteCloser, dia
 func tunnel(c1, c2 io.ReadWriteCloser, buf1, buf2 []byte) error {
 	errCh := make(chan error, 2)
 	go func() {
-		_, err := io.CopyBuffer(c1, c2, buf1)
+		_, err := io.CopyBuffer(relayed(c1), relayed(c2), buf1)
 		errCh <- err
 	}()
 	go func() {
-		_, err := io.CopyBuffer(c2, c1, buf2)
+		_, err := io.CopyBuffer(relayed(c2), relayed(c1), buf2)
 		errCh <- err
 	}()
 	err := <-errCh

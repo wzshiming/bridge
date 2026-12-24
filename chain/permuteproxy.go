@@ -3,6 +3,7 @@ package chain
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 
 	"github.com/wzshiming/permuteproxy"
@@ -18,6 +19,8 @@ var Local = permuteproxy.DefaultNetwork
 //	socks5://[username:password@]{address}  a proxy, optionally over layers as in socks5+tls://
 //	cmd:{command}                           a command run per connection, %h and %p filled with its host and port
 //	nc:[prefix]                             netcat run per connection, behind prefix as in nc:ssh host
+//
+// The hop closes once ctx ends, with the connection it may keep to its server.
 func Hop(ctx context.Context, dialer bridge.Dialer, addr string) (bridge.Dialer, error) {
 	if dialer == nil {
 		dialer = Local
@@ -31,7 +34,14 @@ func Hop(ctx context.Context, dialer bridge.Dialer, addr string) (bridge.Dialer,
 	if err != nil {
 		return nil, err
 	}
-	return engine.Client(c)
+	client, err := engine.Client(c)
+	if err != nil {
+		return nil, err
+	}
+	if closer, ok := client.(io.Closer); ok {
+		context.AfterFunc(ctx, func() { closer.Close() })
+	}
+	return client, nil
 }
 
 // base offers a bridge dialer as the network a chain is built over.
