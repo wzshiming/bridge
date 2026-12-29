@@ -504,30 +504,44 @@ func step(ctx context.Context, dialer bridge.Dialer, raw io.ReadWriteCloser, dia
 	if err != nil {
 		return err
 	}
-	buf1 := pool.Bytes.Get()
-	buf2 := pool.Bytes.Get()
-	defer func() {
-		pool.Bytes.Put(buf1)
-		pool.Bytes.Put(buf2)
-	}()
-	return tunnel(conn, raw, buf1, buf2)
+	return tunnel(conn, raw)
 }
 
-// tunnel copies both ways between c1 and c2 until one way ends, then closes both.
-func tunnel(c1, c2 io.ReadWriteCloser, buf1, buf2 []byte) error {
-	errCh := make(chan error, 2)
-	go func() {
-		_, err := io.CopyBuffer(relayed(c1), relayed(c2), buf1)
-		errCh <- err
-	}()
-	go func() {
-		_, err := io.CopyBuffer(relayed(c2), relayed(c1), buf2)
-		errCh <- err
-	}()
-	err := <-errCh
+type closeWriter interface {
+	CloseWrite() error
+}
+
+// tunnel copies both ways between c1 and c2 until both ended. The end of one way is passed on by half-closing the conn
+// it is written to, so that the answer to a client that is done sending still comes through. A conn that cannot
+// half-close is closed instead, as both are on an error.
+func tunnel(c1, c2 io.ReadWriteCloser) error {
+	type result struct {
+		half bool
+		err  error
+	}
+	results := make(chan result, 2)
+	relay := func(dst, src io.ReadWriteCloser) {
+		// The buffer is that of this copy alone, which may outlast tunnel: a read of stdin does not end by closing it.
+		buf := pool.Bytes.Get()
+		_, err := io.CopyBuffer(relayed(dst), relayed(src), buf)
+		pool.Bytes.Put(buf)
+		half := false
+		if err == nil {
+			closer, ok := dst.(closeWriter)
+			half = ok && closer.CloseWrite() == nil
+		}
+		results <- result{half, err}
+	}
+	go relay(c1, c2)
+	go relay(c2, c1)
+
+	r := <-results
+	if r.half {
+		r = <-results
+	}
 	c1.Close()
 	c2.Close()
-	return err
+	return r.err
 }
 
 func ShowChainWithConfig(config config.Chain) string {

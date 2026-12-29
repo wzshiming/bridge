@@ -32,7 +32,7 @@ func (c *heldConn) Close() error {
 }
 
 func (c *heldConn) CloseWrite() error {
-	if closer, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+	if closer, ok := c.Conn.(closeWriter); ok {
 		return closer.CloseWrite()
 	}
 	return errors.ErrUnsupported

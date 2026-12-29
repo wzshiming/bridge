@@ -2,6 +2,7 @@ package dump
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,10 @@ import (
 )
 
 var mut = sync.Mutex{}
+
+type closeWriter interface {
+	CloseWrite() error
+}
 
 // syncDumper the asynchronous output is locked only for debug with no performance considerations
 type syncDumper struct {
@@ -59,6 +64,14 @@ func (s *dumpConn) Read(p []byte) (n int, err error) {
 	n, err = s.Conn.Read(p)
 	s.R.Dump(p[:n])
 	return n, err
+}
+
+// CloseWrite half-closes the conn, which may still be read from.
+func (s *dumpConn) CloseWrite() error {
+	if closer, ok := s.Conn.(closeWriter); ok {
+		return closer.CloseWrite()
+	}
+	return errors.ErrUnsupported
 }
 
 type dumpReadWriteCloser struct {

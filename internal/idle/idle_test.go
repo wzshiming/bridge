@@ -83,6 +83,17 @@ func TestCloseAlwaysClosesConn(t *testing.T) {
 	}
 }
 
+// TestEOFStillTimesOut keeps the timeout of a conn whose peer is done sending, which may be written to on.
+func TestEOFStillTimesOut(t *testing.T) {
+	c := NewIdleConn(&fakeConn{readErr: io.EOF}, time.Hour).(*idleConn)
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("Read = %v, want EOF", err)
+	}
+	if !connManager.remove(c) {
+		t.Fatal("the conn no longer times out after EOF")
+	}
+}
+
 func TestConcurrentTrafficAndClear(t *testing.T) {
 	c := NewIdleConn(&fakeConn{}, time.Hour)
 	defer c.Close()
