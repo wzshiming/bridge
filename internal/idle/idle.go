@@ -1,6 +1,8 @@
 package idle
 
 import (
+	"errors"
+	"io"
 	"net"
 	"sync/atomic"
 	"time"
@@ -25,7 +27,8 @@ func NewIdleConn(conn net.Conn, timeout time.Duration) net.Conn {
 
 func (c *idleConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
-	if err != nil {
+	// After EOF the conn may still be written to, and is to time out all the same.
+	if err != nil && err != io.EOF {
 		connManager.remove(c)
 	} else {
 		c.last.Store(time.Now())
@@ -47,4 +50,16 @@ func (c *idleConn) Write(b []byte) (int, error) {
 func (c *idleConn) Close() error {
 	connManager.remove(c)
 	return c.Conn.Close()
+}
+
+type closeWriter interface {
+	CloseWrite() error
+}
+
+// CloseWrite half-closes the conn, which may still be read from.
+func (c *idleConn) CloseWrite() error {
+	if closer, ok := c.Conn.(closeWriter); ok {
+		return closer.CloseWrite()
+	}
+	return errors.ErrUnsupported
 }
